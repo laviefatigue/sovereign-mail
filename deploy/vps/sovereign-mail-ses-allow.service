@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh nftables outbound SMTP allowlist for Amazon SES
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sovereign-mail/ses.env
+ExecStart=/bin/bash /opt/sovereign-mail-host/ses-allow.sh

@@ -1,0 +1,79 @@
+# Sovereign Mail Host Front Door (Caddyfile template)
+# Render onto /opt/projects/host-frontdoor/Caddyfile with envsubst:
+#   export MAIL_DOMAIN="example.com"
+#   export STALWART_CONTAINER="mail-example-stalwart-1"
+#   export WEBMAIL_UPSTREAM="bulwark:3000"
+#   envsubst '${MAIL_DOMAIN} ${STALWART_CONTAINER} ${WEBMAIL_UPSTREAM}' < Caddyfile.tmpl > Caddyfile
+#
+# Never place literal obscure Zero Trust portal hostnames in this file; Cloudflare Tunnel routes
+# private subdomains directly to internal listeners :8088 and :8089 over the 'frontdoor' Docker network.
+{
+	email postmaster@${MAIL_DOMAIN}
+	auto_https disable_redirects
+}
+
+# 1. Public MX origin on :443 — keeps Let's Encrypt TLS-ALPN-01 certificate renewals alive for
+#    Stalwart's port-25 STARTTLS cert sync (cert-sync.sh) while keeping the public HTTP origin dark.
+mail.${MAIL_DOMAIN} {
+	# Allow internal server-side OIDC/JMAP discovery ONLY from loopback & Docker private CIDRs
+	# (required when Bulwark resolves mail.<domain> to host-gateway via extra_hosts).
+	@internal_oidc {
+		remote_ip 127.0.0.0/8 172.16.0.0/12
+		path /.well-known/openid-configuration /.well-known/oauth-authorization-server /.well-known/jmap /auth/* /jmap*
+	}
+	handle @internal_oidc {
+		reverse_proxy ${STALWART_CONTAINER}:8080
+	}
+
+	# Return HTTP 404 to ALL public HTTP requests so no webmail or admin UI is ever exposed on the VPS IP.
+	respond 404
+}
+
+# 2. Internal unpublished listener :8088 — Bulwark Webmail (reached ONLY via cloudflared on 'frontdoor' network)
+#    Cloudflare Tunnel ingress: https://<obscure-webmail-label>.<domain> -> http://host-frontdoor-caddy-1:8088
+#    Protected at Cloudflare Edge by Cloudflare Access (self_hosted, Owner group, One-Time PIN / SSO).
+:8088 {
+	@blocked path /admin* /account* /manage* /webadmin* /metrics*
+	handle @blocked {
+		respond 404
+	}
+
+	# Same-origin JMAP & OIDC discovery routes forwarded to headless Stalwart
+	@jmap_oidc path /.well-known/jmap /jmap /jmap/* /.well-known/openid-configuration /.well-known/oauth-authorization-server
+	handle @jmap_oidc {
+		reverse_proxy ${STALWART_CONTAINER}:8080
+	}
+
+	# Upstream Bulwark 1.24.0 webmail UI (bulwark:3000)
+	handle {
+		reverse_proxy ${WEBMAIL_UPSTREAM}
+	}
+}
+
+# 3. Internal unpublished listener :8089 — Stalwart Admin (reached ONLY via cloudflared on 'frontdoor' network
+#    when obscure Stalwart Admin portal access is needed)
+#    Cloudflare Tunnel ingress: https://<obscure-admin-label>.<domain> -> http://host-frontdoor-caddy-1:8089
+#
+#    VERIFIED STALWART v1.3.2 + CLOUDFLARE ACCESS INTEGRATION NOTES:
+#    a) Admin OAuth Scope Bug ('Loading...' hang):
+#       Upstream Stalwart v1.3.2's /api/discover/* returns stalwart_required_scopes: ["openid"] (or null),
+#       causing the WebUI SPA to request an openid-only token with just 2 login permissions and 0
+#       primaryAccounts, hanging forever on "Loading...". Overriding /api/discover/* below to return
+#       stalwart_required_scopes: ["openid", "offline_access", "urn:stalwart:oauth:scope:full"] causes
+#       PKCE OAuth login to grant full admin permissions + primaryAccounts + a refresh token.
+#    b) Narrow Cloudflare Access Bypass for uncredentialed static login UI assets ONLY:
+#       Stalwart v1.3.2's login screen fetches localization bundles and branding using
+#       fetch(..., { credentials: "omit" }), which omits the CF_Authorization cookie. Configure a hidden,
+#       path-scoped Cloudflare Access Bypass policy on the obscure admin hostname for '/ui-l10n-*' and
+#       '/branding' ONLY. Keep '/', '/admin/', '/login', and '/api/*' strictly 302-gated behind Access.
+:8089 {
+	handle /api/discover/* {
+		header Content-Type "application/json; charset=utf-8"
+		header Cache-Control "no-store"
+		respond `{"issuer":"https://{http.request.host}","authorization_endpoint":"https://{http.request.host}/auth/authorize","token_endpoint":"https://{http.request.host}/auth/token","userinfo_endpoint":"https://{http.request.host}/auth/userinfo","revocation_endpoint":"https://{http.request.host}/auth/revoke","introspection_endpoint":"https://{http.request.host}/auth/introspect","jwks_uri":"https://{http.request.host}/auth/jwks","end_session_endpoint":"https://{http.request.host}/auth/logout","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["EdDSA","ES256","RS256"],"token_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post","none"],"code_challenge_methods_supported":["S256"],"client_id_metadata_document_supported":true,"scopes_supported":["openid","profile","email","offline_access","urn:stalwart:oauth:scope:full"],"stalwart_required_scopes":["openid","offline_access","urn:stalwart:oauth:scope:full"]}` 200
+	}
+
+	handle {
+		reverse_proxy ${STALWART_CONTAINER}:8080
+	}
+}

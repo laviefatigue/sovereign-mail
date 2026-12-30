@@ -1,0 +1,78 @@
+# Sovereign Mail Upstream Mail Stack (100% upstream images — NO 'build:' directives permitted)
+# Rendered by install.sh into /opt/projects/${PROJECT_NAME}/compose.yaml.
+name: ${PROJECT_NAME}
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:v1.3.2
+    restart: unless-stopped
+    mem_limit: 1024m
+    group_add: ["2100"]
+    environment:
+      STALWART_RECOVERY_MODE: "${RECOVERY:-0}"
+      # NOTE: Never leave STALWART_UPDATE_ROLE_PERMISSIONS enabled after a one-shot upgrade.
+    volumes:
+      - ./config.json:/etc/stalwart/config.json:ro
+      - stalwart-data:/var/lib/stalwart
+      # Scoped secret file mount only: Stalwart never mounts host-only secrets (stalwart-admin, bulwark-session-secret).
+      - ./secrets/ses-smtp-password:/run/secrets/ses-smtp-password:ro
+    ports:
+      # Gate 4: Publish ONLY inbound SMTP MX (25) and loopback JMAP/admin (127.0.0.1:8080).
+      # Legacy submission and IMAP ports (465, 587, 993) are intentionally never published.
+      - "0.0.0.0:25:25"
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz/ready >/dev/null || curl -fsS http://127.0.0.1:8080/jmap/session >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - mail
+      - frontdoor
+
+  bulwark:
+    image: ghcr.io/bulwarkmail/webmail:1.24.0
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      stalwart:
+        condition: service_healthy
+    # OIDC loopback fix: ensures server-side HTTPS OIDC discovery to https://${MAIL_HOST} reaches
+    # Caddy on :443 instead of resolving to the host's /etc/hosts 127.0.1.1 loopback entry.
+    extra_hosts:
+      - "${MAIL_HOST}:host-gateway"
+    environment:
+      APP_NAME: "${APP_NAME:-Sovereign Mail}"
+      JMAP_SERVER_URL: "${BULWARK_EXTERNAL_URL:-https://${MAIL_HOST}}"
+      JMAP_INTERNAL_SERVER_URL: "http://stalwart:8080"
+      NO_THIRD_PARTY_TRAFFIC: "true"
+      BULWARK_TELEMETRY: "false"
+      OAUTH_ENABLED: "${BULWARK_OAUTH_ENABLED:-false}"
+      OAUTH_CLIENT_ID: "${BULWARK_OIDC_CLIENT_ID:-bulwark-webmail}"
+      OAUTH_CLIENT_SECRET: "${BULWARK_OIDC_CLIENT_SECRET:-}"
+      SESSION_SECRET: "${BULWARK_SESSION_SECRET:-}"
+      # SECURITY: Never configure ADMIN_PASSWORD (keeps Bulwark admin surface disabled) and never configure OAUTH_ONLY.
+    # ZERO host ports: reached solely through host-frontdoor Caddy :8088 over internal 'frontdoor' network.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1 ||
+          curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1 ||
+          node -e "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - mail
+      - frontdoor
+
+networks:
+  mail: {}
+  frontdoor:
+    external: true
+    name: frontdoor
+
+volumes:
+  stalwart-data: {}

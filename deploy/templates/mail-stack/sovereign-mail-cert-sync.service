@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync Caddy TLS-ALPN-01 certificate into Stalwart when renewed
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sovereign-mail/mail-stack.env
+ExecStart=/bin/bash -c 'exec /opt/projects/"${PROJECT_NAME:?set PROJECT_NAME in /etc/sovereign-mail/mail-stack.env}"/cert-sync.sh'

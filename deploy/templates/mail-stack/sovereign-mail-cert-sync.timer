@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check to sync Caddy TLS-ALPN-01 certificate into Stalwart
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

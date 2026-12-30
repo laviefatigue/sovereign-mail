@@ -1,0 +1,36 @@
+# Host Front Door: single owner of TCP :443 on the VPS for Let's Encrypt TLS-ALPN-01 renewals,
+# plus outbound-only Cloudflare Tunnel connector fronting unpublished internal Zero Trust listeners
+# (:8088 Bulwark webmail, :8089 Stalwart Admin).
+name: host-frontdoor
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "0.0.0.0:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - frontdoor
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.4.0
+    restart: unless-stopped
+    mem_limit: 128m
+    command: tunnel --no-autoupdate run
+    env_file:
+      - .env
+    # ZERO host ports: outbound-only QUIC/HTTP2 tunnel to Cloudflare Edge.
+    networks:
+      - frontdoor
+
+networks:
+  frontdoor:
+    name: frontdoor
+
+volumes:
+  caddy-data: {}
+  caddy-config: {}

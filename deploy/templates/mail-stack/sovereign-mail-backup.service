@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly encrypted restic (+ optional R2) backup of Sovereign Mail mail-stack
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sovereign-mail/mail-stack.env
+ExecStart=/bin/bash -c 'exec /opt/projects/"${PROJECT_NAME:?set PROJECT_NAME in /etc/sovereign-mail/mail-stack.env}"/backup.sh'
